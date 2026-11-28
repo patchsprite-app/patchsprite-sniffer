@@ -85,3 +85,33 @@ test("the RtMidi transport opens the one port that names the device, and destroy
   assert.throws(() => openMidiTransport(busy.midi, "Acme FX-1"), PortBusyError);
   assert.deepEqual(busy.log, ["in destroyed", "out destroyed"], "a port that won't open leaves no handle held");
 });
+
+test("on Linux: a short frame goes out at once, a long one in spans, frames never interleave, and a close refuses what is still queued", async (t) => {
+  const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "linux" });
+  t.after(() => Object.defineProperty(process, "platform", real));
+  const sent = (log: string[]) => log.filter((l) => l.startsWith("sent ")).map((l) => l.slice(5).split(",").length);
+
+  const quick = fakeMidi(["Acme FX-1"]);
+  const q = openMidiTransport(quick.midi, "Acme FX-1");
+  q.send(Uint8Array.of(0xf0, 0x7d, 0xf7));
+  q.close();
+  assert.deepEqual(quick.log, ["in 0", "out 0", "sent 240,125,247", "in destroyed", "out destroyed"], "sent before the close, as on Windows");
+
+  const { midi, log } = fakeMidi(["Acme FX-1"]);
+  const tr = openMidiTransport(midi, "Acme FX-1");
+  const long = new Uint8Array(130).fill(0x01);
+  long[0] = 0xf0;
+  long[129] = 0xf7;
+  const first = tr.send(long);
+  const second = tr.send(Uint8Array.of(0xf0, 0x02, 0xf7));
+  await Promise.all([first, second]);
+  assert.deepEqual(sent(log), [64, 64, 2, 3], "the short frame waits for the long one's last span");
+
+  const third = tr.send(long);
+  const fourth = tr.send(Uint8Array.of(0xf0, 0x03, 0xf7));
+  tr.close();
+  await assert.rejects(Promise.resolve(third), /closed before the frame was sent/);
+  await assert.rejects(Promise.resolve(fourth), /closed before the frame was sent/);
+  assert.deepEqual(log.slice(-2), ["in destroyed", "out destroyed"], "nothing is written after the port is destroyed");
+});

@@ -23,8 +23,11 @@ import {
   ProtocolCodec,
   ProtocolSchema,
   bestMidiPortMatches,
+  identityFirmware,
+  replyOf,
   ChannelCodec,
   weakest,
+  type MapIdentity,
   type MeasuredField,
 } from "../src/index.ts";
 
@@ -174,4 +177,23 @@ test("a control-only map: channel messages only, encoded and heard by ChannelCod
   assert.ok(codec.decode(Uint8Array.of(0xb0, 22, 1), 1));
   assert.throws(() => parseDeviceMap({ ...map, driver: "param-change" }), /needs driver "control-only"/);
   assert.throws(() => parseDeviceMap({ ...map, messages: { x: { cmd: "01", dir: "send" } } }), /sends no SysEx/);
+});
+
+test("a spelled firmware reads in linear time, however long the version bytes a caller hands in", () => {
+  const want: MapIdentity = { manufacturer: "7d", family: "01 02", firmware: "ascii" };
+  const reply = (version: Uint8Array) => ({ ...replyOf(want), version });
+  assert.equal(identityFirmware(want, reply(Uint8Array.of(0x31, 0x2e, 0x32, 0x30))), "1.20");
+  assert.equal(identityFirmware(want, reply(Uint8Array.of(0x32, 0x2e, 0x31, 0x00, 0x20, 0x00))), "2.1", "trailing NULs and spaces are dropped");
+  assert.equal(identityFirmware(want, reply(Uint8Array.of(0x31, 0x32, 0x33, 0x2e, 0x34, 0x35, 0x36))), "123.456");
+  const n = 200_000;
+  // many NULs then one byte that isn't one: the worst case for a trailing-run regex, quadratic there
+  const nulsThenX = new Uint8Array(n + 1);
+  nulsThenX[n] = 0x78;
+  const allNuls = new Uint8Array(n);
+  const longText = new Uint8Array(n).fill(0x31);
+  const started = performance.now();
+  assert.equal(identityFirmware(want, reply(nulsThenX)), null);
+  assert.equal(identityFirmware(want, reply(allNuls)), null);
+  assert.equal(identityFirmware(want, reply(longText)), null, "too long to be a version, refused before a string is made");
+  assert.ok(performance.now() - started < 250, `took ${Math.round(performance.now() - started)} ms`);
 });

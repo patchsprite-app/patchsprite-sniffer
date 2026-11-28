@@ -146,18 +146,34 @@ export function openMidiTransport(midi: RtMidiModule, portName: string, opts: { 
     throw new PortBusyError(`could not open the "${portName}" MIDI port; another app (the device's own editor, for one) may be holding it: ${String(e)}`);
   }
   let pending: Promise<void> = Promise.resolve();
+  let inFlight = 0; // sends queued or still writing spans
+  let closed = false;
+  // a span still queued when the port closes is refused, never written to a destroyed handle
+  const write = (b: number[]) => {
+    if (closed) throw new Error(`the "${portName}" MIDI port was closed before the frame was sent`);
+    output.sendMessage(b);
+  };
   return {
     send: (frame) => {
       if (process.platform !== "linux") return output.sendMessage(Array.from(frame));
-      // one frame at a time, so the spans of two frames never interleave
-      const done = pending.then(() => sendInSpans((b) => output.sendMessage(b), frame, ALSA_SPAN, ALSA_PAUSE_MS));
-      pending = done.catch(() => {});
+      // a frame of one span with nothing ahead of it goes out now, as on Windows and Mac, so a close right after it
+      // can't destroy the port first
+      if (!inFlight && frame.length <= ALSA_SPAN) return sendInSpans(write, frame, ALSA_SPAN, ALSA_PAUSE_MS);
+      // otherwise one frame at a time, so the spans of two frames never interleave
+      inFlight++;
+      const done = pending.then(() => sendInSpans(write, frame, ALSA_SPAN, ALSA_PAUSE_MS));
+      pending = done.catch(() => {}).then(() => {
+        inFlight--;
+      });
       return done;
     },
     onData: (f) => {
       cb = f;
     },
-    close: destroyBoth,
+    close: () => {
+      closed = true;
+      destroyBoth();
+    },
   };
 }
 

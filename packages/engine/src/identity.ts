@@ -187,7 +187,15 @@ export function identityFirmware(want: MapIdentity, got: IdentityReply): string 
   const how = want.firmware;
   if (how === undefined) return null;
   // spelled out: kept as the unit spells it ("1.20"), trailing NULs and spaces dropped
-  if (how === "ascii") return /^\d{1,3}\.\d{1,3}$/.exec(String.fromCharCode(...got.version).replace(/[\0 ]+$/, ""))?.[0] ?? null;
+  // The trim walks the bytes back once, and anything longer than "123.123" is refused before a string is made: linear on
+  // a reply of any length, where a trailing-run regex is quadratic on many NULs and a spread overflows the stack.
+  if (how === "ascii") {
+    let end = got.version.length;
+    while (end > 0 && (got.version[end - 1] === 0 || got.version[end - 1] === 0x20)) end--;
+    if (end > 7) return null;
+    const text = String.fromCharCode(...got.version.slice(0, end));
+    return /^\d{1,3}\.\d{1,3}$/.test(text) ? text : null;
+  }
   const read = (at: number[]) => at.reduce((n, i) => n * 128 + got.version[i], 0);
   return `${read(how.major)}.${String(read(how.minor)).padStart(2, "0")}`;
 }
